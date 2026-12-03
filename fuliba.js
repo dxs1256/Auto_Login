@@ -1,7 +1,5 @@
 // fuliba.js —— 严格判据版（签到结果必须由接口/页面证据确认，绝不默认成功）
 const axios = require('axios');
-const fs = require('fs');
-const path = require('path');
 
 const cookies = (process.env.FULI_COOKIE || '')
   .split('@')
@@ -170,35 +168,7 @@ function judgeCheckin(text, httpStatus) {
   return { state: 'unknown', note: cleanNote(t) };
 }
 
-// 连签天数连续性检查：若站点显示的连签天数比"上次记录 + 已过天数"少，
-// 说明中间有断签（多半是 Actions schedule 被丢弃/延迟跨过了整天）。
-// state.json 由工作流提交回仓库；没有历史记录时跳过检查，不误报。
-function checkStreak(stats, previous, todayBj) {
-  const cur = Number(stats.contiDays);
-  if (!Number.isFinite(cur) || cur <= 0) return null;
-
-  const prev = previous && Number(previous.contiDays);
-  const prevDate = previous && previous.date;
-  if (!Number.isFinite(prev) || !prevDate) return null;
-
-  // 计算两个北京日期相差的天数
-  const dayNum = (s) => {
-    const [y, m, d] = String(s).split('-').map(Number);
-    return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
-  };
-  const gap = dayNum(todayBj) - dayNum(prevDate);
-  if (!Number.isFinite(gap) || gap <= 0) return null;
-
-  const expected = prev + gap;
-  if (cur < expected) {
-    return {
-      broke: true,
-      lost: expected - cur,
-      detail: `连签天数断档：上次 ${prevDate} 为 ${prev} 天，间隔 ${gap} 天应达 ${expected} 天，实际 ${cur} 天，缺 ${expected - cur} 天`,
-    };
-  }
-  return { broke: false, detail: `连签连续：${prevDate} ${prev} 天 → ${todayBj} ${cur} 天` };
-}
+// 只认明确数字，且数字距关键词不超过 24 个非数字字符，避免跨段误匹配。
 function readStats(html) {
   const t = stripNoise(html);
   const pick = (...pats) => {
@@ -224,28 +194,6 @@ function readStats(html) {
 
 function fmt(stat, unit) {
   return stat === null ? '未获取' : `${stat} ${unit}`;
-}
-
-// 连签状态文件：由工作流提交回仓库，用于跨运行检测断签。
-// GitHub schedule 会被延迟甚至丢弃，光看单次运行无法发现"昨天整天没跑"。
-function readState(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (_) {
-    return {};
-  }
-}
-
-function writeState(file, data) {
-  try {
-    fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  } catch (e) {
-    console.log(`⚠️ 状态写入失败（不影响签到）：${e.message}`);
-  }
-}
-
-function todayBj() {
-  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
 }
 
 function formatStats(stats) {
@@ -313,13 +261,13 @@ async function signOne(cookie, index) {
       if (verdict.state === 'already') {
         const msg = `${tag}\nℹ️ 今日已签到（未重复签到）\n${statsBlock}\n💬 站点反馈：${verdict.note}\n🌐 站点：${base}`;
         console.log(msg);
-        return { ok: true, msg, stats };
+        return { ok: true, msg };
       }
 
       if (verdict.state === 'success') {
         const msg = `${tag}\n✅ 签到成功（接口已确认）\n${statsBlock}\n💬 站点反馈：${verdict.note}\n🌐 站点：${base}`;
         console.log(msg);
-        return { ok: true, msg, stats };
+        return { ok: true, msg };
       }
 
       // 接口没给明确语义：只有在页面数据可读（说明确实处于登录态）时才允许"待确认"，绝不自动算成功
@@ -333,7 +281,7 @@ async function signOne(cookie, index) {
           ? '📌 页面数据可读，但接口未返回成功语义，请登录站点人工确认今日签到状态'
           : '📌 页面数据也不可读，无法判断签到是否生效');
       console.log(msg);
-      return { ok: false, msg, stats };
+      return { ok: false, msg };
     } catch (e) {
       lastErr = e;
       if (e instanceof AuthError) {
@@ -362,49 +310,22 @@ async function main() {
     process.exit(1);
   }
 
-  const statePath = process.env.FULI_STATE || path.join(__dirname, 'fuliba_state.json');
-  const state = readState(statePath);
   const results = [];
-  const streakAlerts = [];
   let allOk = true;
-
   for (let i = 0; i < cookies.length; i++) {
-    const { ok, msg, stats } = await signOne(cookies[i], i + 1);
+    const { ok, msg } = await signOne(cookies[i], i + 1);
     if (!ok) allOk = false;
     results.push(msg);
-
-    // 连签连续性校验：发现"某天整天没跑"这类 schedule 丢任务
-    if (i === 0 && stats) {
-      const chk = checkStreak(stats, state.account1, todayBj());
-      if (chk) {
-        console.log('   ' + chk.detail);
-        if (chk.broke) streakAlerts.push(chk.detail);
-      }
-      if (stats.contiDays !== null || stats.totalDays !== null) {
-        state.account1 = {
-          date: todayBj(),
-          contiDays: stats.contiDays !== null ? Number(stats.contiDays) : null,
-          totalDays: stats.totalDays !== null ? Number(stats.totalDays) : null,
-        };
-      }
-    }
-
     if (i < cookies.length - 1) {
       await new Promise((r) => setTimeout(r, 3000 + Math.random() * 4000));
     }
   }
 
-  writeState(statePath, state);
-
-  let summary = results.join('\n\n');
-  if (streakAlerts.length) {
-    summary += '\n\n🚨 断签告警\n' + streakAlerts.join('\n');
-  }
-
+  const summary = results.join('\n\n');
   console.log('\n' + '='.repeat(60) + '\n签到完成\n' + '='.repeat(60) + '\n' + summary + '\n' + '='.repeat(60));
 
   const now = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
-  const title = `${allOk && !streakAlerts.length ? '🔔' : '⚠️'} 福利吧签到报告（${now}）`;
+  const title = `${allOk ? '🔔' : '⚠️'} 福利吧签到报告（${now}）`;
 
   // 通知投递结果也纳入退出码：推送全失败时不能被签到成功掩盖
   const delivered = await Promise.all([sendTG(title, summary), sendPushPlus(title, summary)]);
@@ -412,7 +333,7 @@ async function main() {
   if (!notifyOk) console.log('⚠️ 所有通知通道均发送失败');
 
   // 失败必须让 Actions 变红，否则"绿色成功"会继续掩盖问题
-  if (!allOk || !notifyOk || streakAlerts.length) process.exitCode = 1;
+  if (!allOk || !notifyOk) process.exitCode = 1;
 }
 
 // 导出纯函数给自测用；被 require 时不自启，直接执行时自启
