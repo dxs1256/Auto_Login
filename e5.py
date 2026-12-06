@@ -325,16 +325,19 @@ def main():
     print(report_text)
     print("=" * 30)
 
-    pushed = send_pushplus(report_text)
     print("\n⏱️ 耗时 {:.1f}s | 账号 {} 个 | Token 失败 {} 个".format(
         time.time() - started, len(accounts), token_failures))
 
-    if not pushed:
-        print("❌ 退出码 1：推送未成功")
-        return 1
+    # 只在失败时推送：成功时静默，状态由每日汇总统一上报
     if token_failures:
+        pushed = send_pushplus(report_text)
+        if not pushed:
+            print("❌ 退出码 1：推送未成功")
+            return 1
         print("❌ 退出码 1：{} 个账号获取 Token 失败".format(token_failures))
         return 1
+
+    print("全部成功，本次不推送（由每日汇总统一上报）")
 
     # 审计日志不可用时给出可见告警，但不让整个续期链条红灯
     # —— 续期真正依赖的是 Token 与订阅状态，审计日志只影响"最近活动"的展示。

@@ -325,12 +325,17 @@ async function main() {
   console.log('\n' + '='.repeat(60) + '\n签到完成\n' + '='.repeat(60) + '\n' + summary + '\n' + '='.repeat(60));
 
   const now = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
-  const title = `${allOk ? '🔔' : '⚠️'} 福利吧签到报告（${now}）`;
 
-  // 通知投递结果也纳入退出码：推送全失败时不能被签到成功掩盖
-  const delivered = await Promise.all([sendTG(title, summary), sendPushPlus(title, summary)]);
-  const notifyOk = delivered.some(Boolean);
-  if (!notifyOk) console.log('⚠️ 所有通知通道均发送失败');
+  // 只在失败时推送：成功时静默，状态由每日汇总统一上报
+  let notifyOk = true;
+  if (!allOk) {
+    const title = `⚠️ 福利吧签到报告（${now}）`;
+    const delivered = await Promise.all([sendTG(title, summary), sendPushPlus(title, summary)]);
+    notifyOk = delivered.some(Boolean);
+    if (!notifyOk) console.log('⚠️ 所有通知通道均发送失败');
+  } else {
+    console.log('签到全部成功，本次不推送（由每日汇总统一上报）');
+  }
 
   // 失败必须让 Actions 变红，否则"绿色成功"会继续掩盖问题
   if (!allOk || !notifyOk) process.exitCode = 1;

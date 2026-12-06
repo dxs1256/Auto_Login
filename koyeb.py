@@ -265,11 +265,15 @@ def main():
             failures += 1
             logging.error("[%s/%s] 检查失败: %s", index, len(tokens), message)
 
-        summary = build_summary(ok, message, email, masked, current_time)
-        if not send_tg_message(summary):
-            notify_failures += 1
-        if not send_pushplus_message(summary):
-            notify_failures += 1
+        # 只在该 token 检查失败时推送：成功时静默，状态由每日汇总统一上报
+        if not ok:
+            summary = build_summary(ok, message, email, masked, current_time)
+            if not send_tg_message(summary):
+                notify_failures += 1
+            if not send_pushplus_message(summary):
+                notify_failures += 1
+        else:
+            logging.info("[%s/%s] 检查通过，本次不推送（由每日汇总统一上报）", index, len(tokens))
 
         if index < len(tokens):
             time.sleep(1)
